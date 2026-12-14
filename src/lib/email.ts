@@ -1,4 +1,5 @@
 import { BRAND_NAME, BUDDY_NAME, TRADEMARK_NOTE, appUrl } from "@/config";
+import { sendViaSmtp, smtpConfigFromEnv } from "./smtp";
 
 export interface OutgoingEmail {
   to: string;
@@ -16,6 +17,26 @@ export async function sendEmail(msg: OutgoingEmail): Promise<SendResult> {
   if (!key || !from) {
     console.log(`[email dry-run] to=${msg.to} subject="${msg.subject}"\n${msg.text}\n`);
     return { status: "dry_run" };
+  }
+  // Mail to our own domain goes through our own Hostinger mailbox, because
+  // Hostinger blocks SendGrid's shared servers (see ./smtp.ts). If that fails
+  // we fall through to SendGrid, so it is never worse than before.
+  const smtp = smtpConfigFromEnv();
+  if (smtp && smtp.internalDomain && msg.to.trim().toLowerCase().endsWith(`@${smtp.internalDomain}`)) {
+    try {
+      await sendViaSmtp(smtp, {
+        recipients: [msg.to],
+        fromName: process.env.EMAIL_FROM_NAME || `${BUDDY_NAME} from ${BRAND_NAME}`,
+        replyTo: process.env.EMAIL_REPLY_TO || undefined,
+        subject: msg.subject,
+        html: msg.html,
+        text: msg.text,
+      });
+      console.log(`[email sent via smtp] subject="${msg.subject}"`);
+      return { status: "sent" };
+    } catch (e) {
+      console.error(`[email smtp error] subject="${msg.subject}"`, e);
+    }
   }
   try {
     const res = await fetch("https://api.sendgrid.com/v3/mail/send", {
